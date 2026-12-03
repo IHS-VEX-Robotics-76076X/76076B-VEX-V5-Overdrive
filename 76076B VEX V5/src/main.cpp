@@ -330,7 +330,7 @@ void run_auton_routine(AutonRoutine routine) {
  * to keep execution time for this mode under a few seconds.
  */
 void initialize() {
-	pros::lcd::initialize();
+	pros::lcd::initialize(); // do not remove this
 	lcd_line(0, "76076X Overdrive");
 
 	// With no competition switch or field control plugged in, the brain runs
