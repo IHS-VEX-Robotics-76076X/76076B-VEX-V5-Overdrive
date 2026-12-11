@@ -250,7 +250,13 @@ void render_menu() {
 
 	switch (state.screen) {
 		case Screen::HOME: {
-			lcd_line(0, "76076X Overdrive Version 1.00");
+			{
+				// Built once: the version can't drift from the boot banner,
+				// and this runs every 20ms.
+				static const std::string title =
+				    std::string(ROBOT_NAME) + " Version " + ROBOT_VERSION;
+				lcd_line(0, title);
+			}
 			lcd_line(1, std::string("Match auton: ") + auton_name(state.selected));
 			lcd_line(2, AUTON_ENABLED ? "Auton: ENABLED"
 			                                     : "Auton: OFF (config.hpp)");
@@ -350,7 +356,7 @@ void run_auton_routine(AutonRoutine routine) {
  */
 void initialize() {
 	pros::lcd::initialize(); // do not remove this
-	lcd_line(0, "76076X Overdrive");
+	lcd_line(0, ROBOT_NAME);
 
 	// With no competition switch or field control plugged in, the brain runs
 	// initialize() and then goes straight into opcontrol(). autonomous() and

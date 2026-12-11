@@ -593,7 +593,8 @@
     },
     "upload_options": {
       "icon": "alien",
-      "description": "amazing"
+      "description": "Overdrive 1.10",
+      "slot": 3
     },
     "use_early_access": false
   }
