@@ -1,6 +1,13 @@
 /**
- * Driver control: drivetrain (arcade or tank, see DEFAULT_DRIVE_MODE in
- * config.hpp) plus the cascade/claw/flip/intake mechanisms.
+ * Driver control: reads the controller, and nothing else.
+ *
+ * Sticks become drive power here (the mixing IS the stick reading - which
+ * axis means what is a control decision, not a hardware one). Every other
+ * button turns into a plain number or a press and goes to mechanisms.hpp,
+ * which owns the lift, its limiter, the intake and the pistons.
+ *
+ * So the rule for this file: if it reads the controller, it belongs here; if
+ * it commands a motor or a piston, it belongs in mechanisms.cpp.
  */
 
 #include "main.h"
@@ -9,22 +16,13 @@
 #include "mechanisms.hpp"
 #include "util.hpp"
 #include "menu.hpp"
-#include "lift.hpp"
 
-#include <cstdio>
-#include <atomic>
-#include <cmath>
-
-// These all live in main.cpp - this is how we reach them from here.
+// The drivetrain lives in main.cpp - this is how we reach it from here. The
+// lift, intake and piston hardware is reached from mechanisms.cpp instead.
 extern Chassis myRobot;
-extern pros::MotorGroup cascade_motors;
-extern pros::Motor cascade_motor_a; // CASCADE_MOTOR_PORTS[0]
-extern pros::Motor cascade_motor_b; // CASCADE_MOTOR_PORTS[1]
-extern pros::MotorGroup intake_motors;
 
 // Menu plumbing, defined in main.cpp.
 void menu_service();                 // reads the buttons, then redraws
-void set_lift_readout(double degrees, double gap); // live lift position + sync gap for the home screen
 void render_menu();                  // redraw only (used mid-routine)
 MenuState menu_snapshot();           // consistent read of the menu state
 void menu_clear_test_request();      // call once a requested route has run
@@ -56,51 +54,16 @@ static bool service_test_request(const MenuState &state) {
     return true;
 }
 
-// Sends one loop's lift decision (lift.hpp) to the two motors.
-static void apply_lift(const lift::Command &cmd) {
-    switch (cmd.mode) {
-        case lift::Command::Mode::DRIVE:
-            // A speed each, not a shared voltage. Each motor's own speed
-            // controller then works as hard as its side needs to hold that
-            // speed, and the two targets carry the sync correction.
-            cascade_motor_a.move_velocity(static_cast<std::int32_t>(std::lround(cmd.rpm[0])));
-            cascade_motor_b.move_velocity(static_cast<std::int32_t>(std::lround(cmd.rpm[1])));
-            break;
-        case lift::Command::Mode::HOLD:
-            // One target for both, so they stop at the same height. Sent
-            // every loop, like the old top-of-travel hold: re-sending the same
-            // target doesn't restart the move, and a motor whose cable
-            // dropped out for a moment gets its target back.
-            cascade_motors.move_absolute(cmd.holdDeg, CASCADE_HOLD_RPM);
-            break;
-        case lift::Command::Mode::BRAKE:
-            // No encoder to hold a position with. brake() - unlike move(0) -
-            // does use the HOLD brake mode set in initialize().
-            cascade_motors.brake();
-            break;
-    }
-}
-
 void opcontrol() {
     pros::Controller master(pros::E_CONTROLLER_MASTER);
     int prevLeft = 0;
     int prevRight = 0;
 
-    // Keeps the two lift motors moving and stopping together - see lift.hpp.
-    // Created here, not as a global, so each run of driver control starts
-    // fresh and latches a hold point from wherever the lift is right now.
-    lift::Sync liftSync(lift::Settings{
-        .maxRpm = CASCADE_MAX_RPM,
-        .syncKp = CASCADE_SYNC_KP,
-        .syncMaxRpm = CASCADE_SYNC_MAX_RPM,
-        .syncDeadbandDeg = CASCADE_SYNC_DEADBAND_DEG,
-        .stopSettledRpm = CASCADE_STOP_SETTLED_RPM,
-        .stopTimeoutSeconds = CASCADE_STOP_TIMEOUT_MS / 1000.0,
-        .loopSeconds = OPCONTROL_LOOP_MS / 1000.0,
-        .limitEnabled = CASCADE_LIMIT_ENABLED,
-        .minDeg = CASCADE_MIN_DEG,
-        .maxDeg = CASCADE_MAX_DEG,
-    });
+    // The lift keeps state between loops (it stops both sides together,
+    // then holds a shared point), so it is an object. Built here rather than
+    // globally so each run of driver control latches its hold point from
+    // wherever the lift is right now. See mechanisms.hpp.
+    mechanisms::Cascade cascade;
 
     while (true) {
         // Reads one joystick axis and cleans it up:
@@ -158,51 +121,20 @@ void opcontrol() {
         prevRight = util::accelLimit(prevRight, targetRight, OPCONTROL_SLEW_PER_LOOP);
         myRobot.drive(prevLeft, prevRight);
 
-        // cascade lift: R1 up / R2 down. Holding both cancels out to 0, which
-        // is what we want.
+        // cascade lift: R1 up / R2 down. Holding both cancels out to 0,
+        // which is what we want. The limiter, the two-motor sync and the
+        // brain readout all happen inside Cascade::run.
         int cascadeSpeed = 0;
         if (master.get_digital(E_CONTROLLER_DIGITAL_R1)) cascadeSpeed += 127;
         if (master.get_digital(E_CONTROLLER_DIGITAL_R2)) cascadeSpeed -= 127;
-
-        // Both encoders, + = up for each (PROS flips the reversed one's
-        // reading). The lift's height is their average.
-        const double liftA = cascade_motors.get_position(0);
-        const double liftB = cascade_motors.get_position(1);
-        const double liftDeg = lift::position(liftA, liftB);
-
-        // Live lift position and sync gap, for measuring the limits in
-        // config.hpp and checking the two sides agree. Handed to the menu to
-        // draw rather than printed here: the home screen also owns line 5,
-        // so writing it directly meant the two fought over the line.
-        set_lift_readout(liftDeg, liftA - liftB);
-
-        int allowed = cascadeSpeed;
-        if constexpr (CASCADE_LIMIT_ENABLED) {
-            // limitTravel fails open: if liftDeg isn't a finite number the
-            // speed passes straight through. Comparing directly used to let
-            // an unplugged motor's PROS_ERR_F (infinity) count as "past the
-            // top" and silently block raising for the rest of the match.
-            //
-            // A blocked direction comes back as 0. liftSync is told it was a
-            // limit (atLimit below), so it holds at once, clamped to the
-            // limits: pressing R1 at the top holds the lift at
-            // CASCADE_MAX_DEG instead of cutting power and letting it drop.
-            allowed = util::limitTravel(cascadeSpeed, liftDeg,
-                                        CASCADE_MIN_DEG, CASCADE_MAX_DEG);
-        }
-        const bool atLimit = cascadeSpeed != 0 && allowed == 0;
-
-        // Moving: each motor gets its own speed, nudged so the two sides
-        // stay level. Released: both brake together, then hold one shared
-        // point, so neither coasts on after the other. See lift.hpp.
-        apply_lift(liftSync.update(allowed, liftA, liftB, atLimit));
+        cascade.run(cascadeSpeed);
 
         // intake: X in / B out (reverse clears jams and fixes cup orientation
         // for SC3 - opaque vs transparent matters for yellow scoring).
         int intakeSpeed = 0;
         if (master.get_digital(E_CONTROLLER_DIGITAL_X)) intakeSpeed = 127;
         else if (master.get_digital(E_CONTROLLER_DIGITAL_B)) intakeSpeed = -127;
-        intake_motors.move(intakeSpeed); // both motors, same direction
+        mechanisms::run_intake(intakeSpeed);
 
         // Draw the menu and run anything it asked for. After the drive and
         // mechanism commands, so a test routine starts from a stopped robot
@@ -210,11 +142,14 @@ void opcontrol() {
         if (service_test_request(menu_snapshot())) {
             // The routine may have moved the lift. Re-latch the hold point
             // from where it is now instead of dragging it back.
-            liftSync.reset();
+            cascade.reset();
         }
         menu_service();
 
-        run_claw(master);
+        // A toggles the claw, Y the flip piston. new_press, not get_digital:
+        // a held button would re-toggle every 20ms.
+        if (master.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) mechanisms::toggle_claw();
+        if (master.get_digital_new_press(E_CONTROLLER_DIGITAL_Y)) mechanisms::toggle_flip();
 
         pros::delay(OPCONTROL_LOOP_MS);
     }
