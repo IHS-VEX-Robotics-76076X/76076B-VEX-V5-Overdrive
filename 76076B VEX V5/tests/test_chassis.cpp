@@ -4,6 +4,7 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <limits>
 
 #include "chassis.hpp"
 #include "config.hpp"
@@ -806,6 +807,55 @@ static void test_drive_stall_exits_early() {
 // Checks physical rotation, not the raw sign: a reversed motor is SUPPOSED
 // to receive the opposite voltage. Asserting the voltages match would
 // enforce exactly the broken behaviour this is here to prevent.
+
+// The cascade limits as actually configured, rather than the generic
+// limitTravel maths tested in test_util.cpp.
+//
+// Right now: bottom at 0, no top at all. The point of the bottom limit is to
+// stop the lift grinding into the base; the top is deliberately absent until
+// the real travel has been measured off the brain's readout.
+//
+// The property that matters most here is that a cut is NOT sticky. It is
+// re-evaluated every 20ms against the direction currently being asked for,
+// so sitting at the bottom holding DOWN never latches anything that would
+// have to be cleared before the lift would move again.
+static void test_cascade_limits_as_configured() {
+    std::cout << "[test] cascade limits: bottom at 0, no top, cut never sticks\n";
+
+    const double MIN = CASCADE_MIN_DEG;
+    const double MAX = CASCADE_MAX_DEG;
+    std::cout << "  configured min=" << MIN << " max=" << MAX
+              << " enabled=" << CASCADE_LIMIT_ENABLED << "\n";
+    assert(CASCADE_LIMIT_ENABLED && "the limiter is meant to be on");
+    assert(MIN == 0.0 && "bottom limit should sit at the startup position");
+    assert(!std::isfinite(MAX) && "top limit is intentionally absent until measured");
+
+    // No upper limit: up is allowed at any height.
+    for (double pos : {0.0, 500.0, 10000.0, 1e9}) {
+        assert(util::limitTravel(127, pos, MIN, MAX) == 127 &&
+               "nothing should cap upward travel yet");
+    }
+
+    // Bottom: downward is cut at or below 0, free above it.
+    assert(util::limitTravel(-127, 0.0, MIN, MAX) == 0);
+    assert(util::limitTravel(-127, -5.0, MIN, MAX) == 0); // undershot
+    assert(util::limitTravel(-127, 1.0, MIN, MAX) == -127);
+    assert(util::limitTravel(-127, 500.0, MIN, MAX) == -127);
+
+    // Not sticky: a hundred blocked presses, then up moves immediately.
+    for (int i = 0; i < 100; i++) {
+        assert(util::limitTravel(-127, 0.0, MIN, MAX) == 0);
+    }
+    assert(util::limitTravel(127, 0.0, MIN, MAX) == 127 &&
+           "the lift must never be stuck against a limit");
+    std::cout << "  100 blocked down-presses, then up -> moves instantly\n";
+
+    // A dead encoder hands control back rather than trapping the lift.
+    const double unplugged = std::numeric_limits<double>::infinity();
+    assert(util::limitTravel(-127, unplugged, MIN, MAX) == -127);
+    assert(util::limitTravel(127, unplugged, MIN, MAX) == 127);
+}
+
 static void test_intake_motors_pull_the_same_way() {
     std::cout << "[test] intake: both motors pull the same way\n";
 
@@ -963,6 +1013,7 @@ int main() {
     test_turn_functions_stop_motors_even_without_an_imu();
     test_drive_and_turn_timeout_when_gains_never_converge();
     test_odometry_tracks_straight_line_drive();
+    test_cascade_limits_as_configured();
     test_intake_motors_pull_the_same_way();
     test_drive_ports_match_robot_wiring();
     test_negative_port_reverses_voltage_and_encoder();

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cmath>
+#include <limits>
 
 // ---------------------------------------------------------------------------
 // AUTONOMOUS ON / OFF
@@ -330,34 +331,50 @@ constexpr double DRIVE_MAX_ACCEL_PER_LOOP = 15.0;
 // CASCADE LIFT LIMITS
 // ---------------------------------------------------------------------------
 //
-// Stops the lift driving past a bottom and top position. Values are motor
+// Stops the lift driving past the ends of its travel. Values are motor
 // degrees: the average of the two cascade motors' encoders (see lift.hpp).
 //
-// initialize() zeroes the lift encoders at startup, so 0 means "wherever the
-// lift was when the program started". START THE PROGRAM WITH THE LIFT ALL
-// THE WAY DOWN, or every limit below is shifted by however high it was.
+// WHERE THINGS STAND
+//   Bottom limit: ON at 0 degrees. The lift cannot be driven below where it
+//                 started, which is what stops it grinding into the base.
+//   Top limit:    OFF. Nothing stops it going up yet, because the real top
+//                 has not been measured.
 //
-// HOW TO SET THEM
-//   1. Leave CASCADE_LIMIT_ENABLED false and run the program.
-//   2. Brain line 4 shows the raw encoder values at startup, before zeroing.
-//      Brain line 5 shows the live lift position in driver control.
-//   3. Raise the lift to the highest safe point and read line 5. Put that in
-//      CASCADE_MAX_DEG. Lower it to the lowest safe point and put that
-//      reading in CASCADE_MIN_DEG (usually 0 or slightly above).
-//   4. Set CASCADE_LIMIT_ENABLED to true.
+// HOW THE CUT-OFF BEHAVES
 //
-// If the reading goes DOWN as the lift goes up, the cascade port signs are
+// The check runs fresh every 20ms against the direction currently being
+// asked for, so it is never sticky. At the bottom, holding DOWN gets no
+// voltage; the moment UP is pressed instead it moves, with nothing to reset
+// and no way to get stuck against a limit.
+//
+// Only the offending direction is cut. Away from a limit the lift is
+// untouched and moves at full speed.
+//
+// MEASURING THE TOP, SO IT CAN BE TURNED ON
+//   1. Start the program with the lift ALL THE WAY DOWN. The encoders are
+//      zeroed at startup, so 0 means "wherever it was at boot" - starting
+//      it raised shifts every limit by that much.
+//   2. The brain's home screen shows "Lift: N deg", live, on line 5.
+//   3. Raise the lift to the highest safe point and read that number.
+//   4. Put it in CASCADE_MAX_DEG, replacing the infinity below.
+//
+// If the number goes DOWN as the lift goes UP, the cascade port signs are
 // backwards - flip both signs in CASCADE_MOTOR_PORTS rather than entering
 // negative limits.
-// OFF until the limits are actually measured. CASCADE_MAX_DEG below is a
-// made-up number, and a travel limit built on a guess either does nothing
-// (if the guess is too high) or stops the lift short of where it needs to
-// go - and either way you can't tell which without measuring.
-//
-// Follow the four steps above, then set this to true.
 constexpr bool CASCADE_LIMIT_ENABLED = true;
+
+// Bottom of travel. The lift will not drive below this.
 constexpr double CASCADE_MIN_DEG = 0.0;
-constexpr double CASCADE_MAX_DEG = 10000.0; // TODO: placeholder - measure it (see steps above)
+
+// Top of travel. Infinity means NO UPPER LIMIT - the comparison
+// `position >= CASCADE_MAX_DEG` can never be true for a real reading, so
+// upward motion is never cut. Replace it with a measured number to turn the
+// top limit on; nothing else needs changing.
+//
+// Infinity rather than a big guess on purpose: a guess silently becomes a
+// real limit the day the lift can reach it, and then stops the lift short
+// for reasons nobody remembers. "No limit" should say so.
+constexpr double CASCADE_MAX_DEG = std::numeric_limits<double>::infinity();
 
 // Top speed of the lift motors, from their cartridge (200 RPM for green).
 // Full R1/R2 asks for this speed.
