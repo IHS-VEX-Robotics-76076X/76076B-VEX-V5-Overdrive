@@ -8,6 +8,24 @@
 #include <limits>
 
 // ---------------------------------------------------------------------------
+// PROGRAM NAME AND VERSION
+// ---------------------------------------------------------------------------
+//
+// Shown on the brain's top line, so you can tell at a glance which build is
+// actually loaded in a slot. Bump ROBOT_VERSION whenever you upload a build
+// that behaves differently from the last one.
+//
+// Defined here rather than typed into main.cpp because the banner is drawn
+// in two places (the boot line and the home screen). Spelling the version
+// out in both is how they drift, and a version you cannot trust is worse
+// than none - you start reading the screen and believing the wrong build.
+//
+// NOTE: the name still says 76076X while the repo and folder have moved to
+// 76076B. Change the one word below if the brain should say 76076B too.
+constexpr const char *ROBOT_NAME    = "76076X Overdrive";
+constexpr const char *ROBOT_VERSION = "1.10";
+
+// ---------------------------------------------------------------------------
 // AUTONOMOUS ON / OFF
 // ---------------------------------------------------------------------------
 //
